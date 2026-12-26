@@ -25,7 +25,8 @@ def _build(provider: str, api_key: str, model: str, temperature: float):
     if provider == "groq":
         from langchain_groq import ChatGroq
         return ChatGroq(model=model, groq_api_key=api_key, temperature=temperature,
-                        timeout=config.LLM_TIMEOUT_SECONDS, max_retries=1)
+                        timeout=config.LLM_TIMEOUT_SECONDS,
+                        max_retries=4)  # waits out a short rate limit (the agent makes several calls a turn)
     from langchain_google_genai import ChatGoogleGenerativeAI
     # max_retries counts attempts: 2 = one retry.
     return ChatGoogleGenerativeAI(model=model, google_api_key=api_key, temperature=temperature,

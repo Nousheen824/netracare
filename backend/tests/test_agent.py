@@ -63,6 +63,13 @@ def test_nothing_is_booked_until_confirm(talk, chat):
     assert len(booked()) == 1
 
 
+def test_the_note_is_shown_with_the_card(talk, chat):
+    note = "Dr. Shah is not in on Saturdays, so this is Friday."
+    chat.script = [call("book_appointment", **BOOK, note=note)]
+    r = talk("Saturday please")
+    assert r["reply"] == note and r["pending_action"]
+
+
 def test_no_changes_nothing_and_the_model_cannot_carry_on(talk, chat):
     chat.script = [call("book_appointment", **BOOK), call("book_appointment", **BOOK)]
     talk("book it")

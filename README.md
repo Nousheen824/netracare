@@ -142,3 +142,39 @@ If the check can't run (error, timeout, no key) nothing is answered. Nothing fro
 Embedding model comparison (real LLM, `scripts/score_chat.py`): `paraphrase-multilingual-MiniLM-L12-v2` (default) scored routing R01-R10 10/10
 and questions 20/20; `paraphrase-multilingual-mpnet-base-v2` fixed the scooter/Dilation source but lost R07 ("I just need new glasses"),
 scoring 8/10, so MiniLM stays. Known misses with MiniLM: R15 (routes to Dry eye, expected General) and the scooter row (cites Diabetic eye check, not Dilation).
+
+
+## Iteration 4: booking agent
+The patient chat is now a LangGraph agent that finds free slots and books, cancels and reschedules after the
+patient presses **Confirm**. Where this differs from the iteration 1 and 3 notes above, this section applies.
+
+```
+START -> red_flag --red flag or check failed--> END
+             |
+             v
+          agent <------- tools --urgent booking reason--> emergency -> END
+             |-- tool calls --^        (book, cancel, reschedule pause here: Confirm / No)
+             v
+            END
+```
+
+- `app/agent.py`: graph, system prompt (calendar, appointments, past visits; no notes or health details), memory.
+- `app/tools.py`: 7 tools. The patient ID comes from the login through the graph config, never from the model.
+- `app/services.py`: booking actions shared by the endpoints and the tools. All rules stay in `app/rules.py`.
+- `POST /chat`: `{thread_id, message}` or `{thread_id, confirm}`; `pending_action` is set while a card waits.
+- Memory is `InMemorySaver`: conversations are lost when the server restarts. The last 20 messages are sent.
+- A patient cancel or reschedule inside 2 hours now goes to Staff (`GET /staff/approvals`, approve or reject).
+- A red flag found in a chat booking reason books nothing. The booking page still books it and tags it urgent.
+- The iteration 3 rewrite step is gone: the agent writes a standalone question for the document search.
+- Not built: doctor leave and rebooking (R7, optional).
+
+### Demo data
+The seed appointments are in November 2026, so fix the clock. Move `netracare.db` aside first for a clean start.
+```
+$env:CLINIC_NOW="2026-11-02 10:00"; $env:NETRA_SEED="1"; uvicorn app.main:app --reload
+```
+
+### Checking the agent
+`python -m pytest` uses a scripted model (no key or network). `python scripts/run_scenarios.py` plays the data
+pack 4 scenarios on the real model, each on its own temporary database. A booking turn makes several model
+calls, so a free-tier key can be rate limited: the chat then waits, or says it can't answer just now.

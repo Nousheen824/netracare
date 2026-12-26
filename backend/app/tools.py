@@ -155,9 +155,9 @@ def my_appointments(config: RunnableConfig) -> dict:
 
 @tool
 def book_appointment(config: RunnableConfig, doctor_id: str, speciality: str, visit_type: str, date: str,
-                     start_time: str, reason: str) -> dict:
+                     start_time: str, reason: str, note: str = "") -> dict:
     """Book a new appointment at a start time returned by find_slots. visit_type is 'new' or 'follow_up'.
-    reason is the patient's own words about why they are coming."""
+    reason is the patient's own words about why they are coming. note: see the rules."""
     with Session(get_engine()) as db:
         speciality = _speciality(db, speciality)
     try:
@@ -193,7 +193,7 @@ def book_appointment(config: RunnableConfig, doctor_id: str, speciality: str, vi
 
 
 @tool
-def cancel_appointment(config: RunnableConfig, appointment_id: str) -> dict:
+def cancel_appointment(config: RunnableConfig, appointment_id: str, note: str = "") -> dict:
     """Cancel one of the patient's appointments, by its appointment ID."""
     with Session(get_engine()) as db:
         a = _own(db, config, appointment_id)
@@ -216,7 +216,7 @@ def cancel_appointment(config: RunnableConfig, appointment_id: str) -> dict:
 
 @tool
 def reschedule_appointment(config: RunnableConfig, appointment_id: str, doctor_id: str, date: str,
-                           start_time: str) -> dict:
+                           start_time: str, note: str = "") -> dict:
     """Move one of the patient's appointments to another doctor, date and start time returned by find_slots."""
     with Session(get_engine()) as db:
         old = _own(db, config, appointment_id)

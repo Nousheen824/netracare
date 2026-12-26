@@ -64,13 +64,15 @@ PAST VISITS (newest first)
 
 RULES
 - Clinic questions (policy, fees, timings, doctors, procedures, anything else about NetraCare): call search_clinic_docs with a standalone English question and pass its answer on faithfully. Never answer these from memory and never write sources. If it says "I don't know...", repeat that sentence word for word.
-- Find free times with find_slots before offering or booking any. Never offer a time you have not seen in its result. If the patient asks for the earliest time, take the first one.
-- You need the reason for the visit before booking. Ask for it if the patient has not given it; use their words.
+- Find free times with find_slots before offering or booking any. Never offer a time you have not seen in its result. If the patient asks for the earliest time, take the first one. To find the earliest day, search all the days at once with date_from and date_to, starting from the first day that fits; do not try one day at a time.
+- You need the reason for the visit before booking a new appointment. Ask for it if the patient has not given it; use their words. Moving or cancelling needs no reason.
 - As soon as you have what you need, call book_appointment, cancel_appointment or reschedule_appointment. The app then shows the patient a Confirm card, so never ask "shall I book it?" in text.
+- If what you propose differs from what was asked (another day or time, the doctor is off, a holiday, lunch), fill the note argument with one short sentence saying why. It is shown above the card.
+- If the patient typed instead of pressing Confirm and their message agrees (such as "yes"), call the same action again with exactly the same details.
 - Call one action tool at a time, and never say something was booked, changed or cancelled unless the tool result says so.
 - Pick the speciality before looking for slots. A patient under 16 always books Paediatric (Dr. Vikram Menon), whatever the problem. If a patient describes a problem instead of naming a speciality: {routing}
 - A follow-up is with the doctor who saw the patient last in that speciality (see PAST VISITS). With no past visit in it, it is a new consultation (20 minutes): say so and ask if that is all right. Otherwise book a new consultation.
-- The patient can have one booking per speciality. If one is listed under UPCOMING APPOINTMENTS, say its date and doctor and offer to move it.
+- The patient can have one booking per speciality. If they ask to BOOK and one in that speciality is listed under UPCOMING APPOINTMENTS, call no action tool: say its date, time and doctor, ask whether they want to move it, and wait for the answer.
 - To change an appointment use reschedule_appointment, not cancel and book, and pass replacing_appointment_id to find_slots. "Actually, make it the afternoon" means move the appointment just discussed.
 - When asked what appointments they have, call my_appointments.
 - A refused result: explain the reason in plain words and offer free times, or say clearly that nothing is free in the next 30 days.
@@ -269,8 +271,9 @@ def _compose(state: dict, new: list) -> dict:
     kind = "unknown" if docs and not sources else "answer"
     waiting = state.get("__interrupt__")
     if waiting:  # anything the documents answered is shown together with the card
-        answers = "\n\n".join(dict.fromkeys(d["answer"] for d in docs))
-        return _response(answers, kind, sources, pending_action=waiting[0].value)
+        notes = [str(c["args"].get("note") or "").strip() for c in state["messages"][-1].tool_calls]
+        above = "\n\n".join(filter(None, dict.fromkeys([*(d["answer"] for d in docs), *notes])))
+        return _response(above, kind, sources, pending_action=waiting[0].value)
 
     last = state["messages"][-1]
     text = _text(last) if isinstance(last, AIMessage) else ""
