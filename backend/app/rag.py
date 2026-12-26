@@ -341,6 +341,20 @@ def answer_message(message: str, history: list[dict]) -> ChatResult:
         return ChatResult(ERROR_MESSAGE, "error")
     try:
         question = rewrite_question(message, history)       # 2. rewrite
+    except Exception as e:
+        log.warning("chat: pipeline failed (%s)", type(e).__name__)
+        return ChatResult(ERROR_MESSAGE, "error")
+    return answer_question(question)
+
+
+def answer_question(question: str) -> ChatResult:
+    """Steps 3 to 5 for a question that already stands alone."""
+    try:
+        index = get_index()
+    except Exception as e:
+        log.error("chat: knowledge base not available (%s). Run: python scripts/build_index.py", type(e).__name__)
+        return ChatResult(ERROR_MESSAGE, "error")
+    try:
         docs = index.search(question)                        # 3. hybrid search, top 4
         out = generate_answer(question, docs)                # 4. answer chain
     except Exception as e:

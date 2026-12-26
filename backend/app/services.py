@@ -80,7 +80,9 @@ def _insert(db: Session, patient_id: str, b, reason: str | None, urgent: bool,
     return a
 
 
-def book(db: Session, user: dict, b: BookIn) -> dict:
+def book(db: Session, user: dict, b: BookIn, block_red_flag: bool = False) -> dict:
+    """block_red_flag (the chat agent): a flagged reason saves an urgent case and books nothing.
+    The booking page keeps the iteration 2 behaviour: book it and tag it urgent."""
     try:
         Date.fromisoformat(b.date)
     except ValueError:
@@ -92,6 +94,11 @@ def book(db: Session, user: dict, b: BookIn) -> dict:
     except Exception as e:  # never book silently
         log.warning("red-flag check failed (%s)", type(e).__name__)
         raise fail("RED_FLAG_CHECK_FAILED", CHECK_FAILED_MESSAGE, 503)
+    if flag.red_flag and block_red_flag:
+        db.add(UrgentCase(patient_id=user["patient_id"], reason=b.reason, category=flag.category,
+                          why=flag.why, source="chat"))
+        db.commit()
+        return {"result": "emergency", "emergency": EMERGENCY_MESSAGE}
     try:
         out = _book(db, b, user, flag)
     except auth.RefusalError as e:

@@ -5,6 +5,7 @@ pydantic>=2
 pytest
 httpx
 langchain
+langgraph
 langchain-google-genai
 langchain-groq
 python-dotenv
