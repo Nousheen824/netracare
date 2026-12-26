@@ -1,6 +1,6 @@
 from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StrictBool, StringConstraints, model_validator
 
 Date = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
 Time = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -57,16 +57,18 @@ class AppointmentOut(BaseModel):
     urgent: bool = False
 
 
-# ---- Iteration 3: chat. History is untrusted: roles are checked, only the last 6 are kept
-# and every message is cut down in the route (see routes.chat).
+# ---- Iteration 4: chat. The browser sends only the new message (or the card's answer) and the
+# thread_id; the server keeps the conversation.
 ChatText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 
 
-class HistoryItem(BaseModel):
-    role: Literal["user", "assistant"]
-    content: Annotated[str, StringConstraints(max_length=4000)]
-
-
 class ChatIn(BaseModel):
-    message: ChatText
-    history: list[HistoryItem] = Field(default_factory=list, max_length=50)
+    thread_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    message: Optional[ChatText] = None
+    confirm: Optional[StrictBool] = None
+
+    @model_validator(mode="after")
+    def message_or_confirm(self):
+        if (self.message is None) == (self.confirm is None):
+            raise ValueError("send either a message or confirm")
+        return self

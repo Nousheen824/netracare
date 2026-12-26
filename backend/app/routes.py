@@ -5,9 +5,10 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse, RedirectResponse
 from sqlmodel import Session, select
 
-from . import auth, clock, llm, rag, red_flags, rules, services, slots
+from . import agent, auth, clock, llm, rag, rules, services, slots
+from .agent import CHAT_CHECK_FAILED
 from .auth import fail, require_roles
-from .db import get_engine, get_session
+from .db import get_session
 from .models import Appointment, Doctor, DoctorSpeciality, Patient, UrgentCase
 from .schemas import BookIn, ChatIn, CompleteIn, LoginIn, RescheduleIn
 from .services import CHECK_FAILED_MESSAGE, EMERGENCY_MESSAGE, appointment_out as _out
@@ -181,30 +182,10 @@ def urgent_case_seen(case_id: int, _: dict = Depends(require_roles("staff")),
     return out
 
 
-CHAT_CHECK_FAILED = ("We couldn't check your message just now. Please try again, or call the clinic if "
-                     "it's urgent.")
-HISTORY_MAX, HISTORY_CHARS = 6, 600
-
-
 @router.post("/chat")
 def chat(body: ChatIn, user: dict = Depends(require_roles("patient"))):
-    """Patient chat. Order: 1 red-flag check, 2 rewrite, 3 hybrid search, 4 answer, 5 code decides.
-    Nothing is saved except an urgent case on a red flag. The session is opened only then, so no
-    database lock is held during the slow LLM calls."""
-    history = [{"role": h.role, "content": h.content.strip()[:HISTORY_CHARS]} for h in body.history[-HISTORY_MAX:]]
-    # 1. Red-flag check on the patient's own message, before anything else.
-    try:
-        flag = red_flags.check_red_flags(body.message)
-    except Exception as e:  # includes a missing key: never answer unchecked
-        log.warning("chat: red-flag check failed (%s)", type(e).__name__)
-        return {"reply": CHAT_CHECK_FAILED, "sources": [], "kind": "error"}
-    if flag.red_flag:
-        with Session(get_engine()) as db:
-            db.add(UrgentCase(patient_id=user["patient_id"], reason=body.message, category=flag.category,
-                              why=flag.why, source="chat"))
-            db.commit()
-        return {"reply": EMERGENCY_MESSAGE, "sources": [], "kind": "emergency", "emergency": True}
-    return rag.answer_message(body.message, history).out()
+    """Patient chat agent (agent.py). No database session here, so no lock is held during model calls."""
+    return agent.chat_turn(user["patient_id"], body.thread_id, body.message, body.confirm)
 
 
 @router.get("/staff/search-debug")

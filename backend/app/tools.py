@@ -7,6 +7,7 @@ from datetime import date as Date
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
+from langgraph.types import interrupt
 from pydantic import ValidationError
 from sqlmodel import Session, select
 
@@ -25,6 +26,23 @@ def _refused(code: str, message: str) -> dict:
 
 
 NOT_YOURS = _refused("NOT_YOUR_APPOINTMENT", "That is not one of your appointments.")
+
+
+DECLINED = {"result": "declined",
+            "message": "The patient did not confirm. Nothing changed. Ask what they would like instead."}
+
+
+def _confirmed(summary: str) -> bool:
+    """Pauses the graph and shows the patient the card. On resume the whole tool runs again from the
+    top, so nothing before this call may change data."""
+    return interrupt(summary) is True
+
+
+def _when(date: str, start_time: str) -> str:
+    """'Fri 13 Nov, 9:00 AM'"""
+    d = Date.fromisoformat(date)
+    hour, minute = divmod(rules.to_min(start_time), 60)
+    return f"{d:%a} {d.day} {d:%b}, {(hour - 1) % 12 + 1}:{minute:02d} {'AM' if hour < 12 else 'PM'}"
 
 
 def _weekday(date: str) -> str:
@@ -151,6 +169,19 @@ def book_appointment(config: RunnableConfig, doctor_id: str, speciality: str, vi
             return _refused("REASON_REQUIRED", "A reason for the visit (1 to 300 characters) is needed.")
         return _refused("INVALID_INPUT", f"Invalid {field}.")
     try:
+        when = _when(body.date, body.start_time)
+    except ValueError:
+        return _refused("INVALID_DATE", "That date does not exist.")
+    with Session(get_engine()) as db:
+        doctor = db.get(Doctor, body.doctor_id)
+        if not doctor:
+            return _refused("UNKNOWN_DOCTOR", f"There is no doctor with ID {body.doctor_id}. Use list_doctors.")
+        kind = "follow-up" if body.visit_type == "follow_up" else "new consultation"
+        summary = (f"Book {doctor.name}, {body.speciality} {kind}, {when} "
+                   f"({rules.duration(body.visit_type)} min)?")
+    if not _confirmed(summary):
+        return DECLINED
+    try:
         with Session(get_engine()) as db:
             out = services.book(db, _user(config), body, block_red_flag=True)
     except auth.RefusalError as e:
@@ -164,13 +195,18 @@ def book_appointment(config: RunnableConfig, doctor_id: str, speciality: str, vi
 @tool
 def cancel_appointment(config: RunnableConfig, appointment_id: str) -> dict:
     """Cancel one of the patient's appointments, by its appointment ID."""
+    with Session(get_engine()) as db:
+        a = _own(db, config, appointment_id)
+        if not a:
+            return NOT_YOURS  # refused before any card, so nothing about it is shown
+        details = _appt(db, a)
+    summary = (f"Cancel your {details['speciality']} appointment with {details['doctor_name']}, "
+               f"{_when(details['date'], details['start_time'])}?")
+    if not _confirmed(summary):
+        return DECLINED
     try:
         with Session(get_engine()) as db:
-            a = _own(db, config, appointment_id)
-            if not a:
-                return NOT_YOURS
-            details = _appt(db, a)
-            out = services.cancel(db, _user(config), a.appointment_id)
+            out = services.cancel(db, _user(config), details["appointment_id"])
     except auth.RefusalError as e:
         return _refused(e.r.code, e.r.message)
     if out.get("result") == "to_staff":
@@ -182,18 +218,27 @@ def cancel_appointment(config: RunnableConfig, appointment_id: str) -> dict:
 def reschedule_appointment(config: RunnableConfig, appointment_id: str, doctor_id: str, date: str,
                            start_time: str) -> dict:
     """Move one of the patient's appointments to another doctor, date and start time returned by find_slots."""
+    with Session(get_engine()) as db:
+        old = _own(db, config, appointment_id)
+        if not old:
+            return NOT_YOURS
+        try:
+            body = RescheduleIn(doctor_id=doctor_id, speciality=old.speciality, visit_type=old.visit_type,
+                                date=date, start_time=start_time)
+            new_when = _when(date, start_time)
+        except (ValidationError, ValueError):
+            return _refused("INVALID_INPUT", "Dates must be YYYY-MM-DD and times HH:MM.")
+        doctor = db.get(Doctor, doctor_id)
+        if not doctor:
+            return _refused("UNKNOWN_DOCTOR", f"There is no doctor with ID {doctor_id}. Use list_doctors.")
+        details = _appt(db, old)
+        summary = (f"Move your {old.speciality} appointment from {_when(old.date, old.start_time)} with "
+                   f"{details['doctor_name']} to {new_when} with {doctor.name}?")
+    if not _confirmed(summary):
+        return DECLINED
     try:
         with Session(get_engine()) as db:
-            old = _own(db, config, appointment_id)
-            if not old:
-                return NOT_YOURS
-            try:
-                body = RescheduleIn(doctor_id=doctor_id, speciality=old.speciality, visit_type=old.visit_type,
-                                    date=date, start_time=start_time)
-                Date.fromisoformat(date)
-            except (ValidationError, ValueError):
-                return _refused("INVALID_INPUT", "Dates must be YYYY-MM-DD and times HH:MM.")
-            out = services.reschedule(db, _user(config), old.appointment_id, body)
+            out = services.reschedule(db, _user(config), details["appointment_id"], body)
     except auth.RefusalError as e:
         return _refused(e.r.code, e.r.message)
     if out.get("result") == "to_staff":

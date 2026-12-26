@@ -12,6 +12,15 @@ from app import config, db, llm, loader
 NOW = "2026-11-02 10:00"  # a Monday
 
 
+class FakeModel(RunnableLambda):
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+
+def _as_message(out):
+    return out if isinstance(out, AIMessage) else AIMessage(content=out)
+
+
 def fake_reply(prompt) -> str:
     """Stands in for the model: no key, no network."""
     system, human = (m.content for m in prompt.to_messages())
@@ -30,7 +39,7 @@ def fake_llm(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", " ")
 
     def use(reply):
-        monkeypatch.setattr(llm, "get_model", lambda _t: RunnableLambda(lambda p: AIMessage(content=reply(p))))
+        monkeypatch.setattr(llm, "get_model", lambda _t: FakeModel(lambda p: _as_message(reply(p))))
     use(fake_reply)
     return use
 

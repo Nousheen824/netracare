@@ -1,10 +1,16 @@
 """Iteration 4, R2: the agent's tools. Seed clock is Monday 2026-11-02 10:00; 9 November is a holiday."""
+import pytest
 from sqlmodel import Session, select
 
 from app import db, tools
 from app.models import Appointment, UrgentCase
 
 from .test_iter3 import built, chat, index  # noqa: F401  (fixtures: fake model and small index)
+
+
+@pytest.fixture(autouse=True)
+def confirm(monkeypatch):
+    monkeypatch.setattr(tools, "interrupt", lambda summary: True)
 
 
 def run(tool, patient="P20", **args):

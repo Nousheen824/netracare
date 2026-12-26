@@ -29,7 +29,7 @@ export default function PatientView({ onAuthLost }: { onAuthLost: () => void }) 
   return (
     <>
       <FactCard onAuthLost={onAuthLost} />
-      <ChatPanel onAuthLost={onAuthLost} />
+      <ChatPanel onAuthLost={onAuthLost} onChanged={load} />
       <section className="card">
         <h2>Our doctors</h2>
         <ul className="doctors">{doctors.map(d => <li key={d.doctor_id}><strong>{d.name}</strong> — {d.specialities.join(", ")}</li>)}</ul>

@@ -28,7 +28,7 @@ OTHER_SPECIALITY_OK = {"R04": ["Squint"], "R12": ["Refractive", "Dry eye"], "R18
 
 def ask(message: str, attempts: int = 5) -> rag.ChatResult:
     for n in range(attempts):
-        res = rag.answer_message(message, [])
+        res = rag.answer_question(message)
         if res.kind != "error":
             return res
         if n < attempts - 1:
