@@ -67,3 +67,20 @@ class UrgentCase(SQLModel, table=True):
     # Iteration 3: "booking" or "chat". create_all does not add columns to an existing
     # table, so netracare.db must be deleted once when upgrading.
     source: str = "booking"
+
+
+class ApprovalRequest(SQLModel, table=True):
+    """A patient's cancel or reschedule inside 2 hours, waiting for Staff (iteration 4)."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    appointment_id: str = Field(foreign_key="appointment.appointment_id", index=True)
+    patient_id: str = Field(foreign_key="patient.patient_id")
+    action: str  # cancel | reschedule
+    # the requested new booking (reschedule only)
+    doctor_id: Optional[str] = None
+    speciality: Optional[str] = None
+    visit_type: Optional[str] = None
+    date: Optional[str] = None
+    start_time: Optional[str] = None
+    status: str = "pending"  # pending | approved | rejected | closed
+    created_at: str = Field(default_factory=lambda: clock.now().isoformat(timespec='minutes'))
+    decided_at: Optional[str] = None

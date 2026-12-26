@@ -39,10 +39,11 @@ def test_rule_case(client, c):
     if c["expected"] == "allowed":
         assert r.status_code == ok_status, r.text
         return
-    assert r.status_code in (403, 409), r.text
+    if c["expected"] == "to_staff":  # accepted for Staff to decide, nothing changed yet
+        assert r.status_code == 202 and r.json()["result"] == "to_staff", r.text
+    else:
+        assert r.status_code in (403, 409), r.text
     assert r.json()["code"] == c["reason_code"], r.json()
-    if c["expected"] == "to_staff":
-        assert "Please contact Staff" in r.json()["message"]
     if action == "reschedule":  # refused reschedule keeps the original
         mine = client.get("/appointments", headers=h).json()
         assert next(a for a in mine if a["appointment_id"] == c["appointment_id"])["status"] == "booked"

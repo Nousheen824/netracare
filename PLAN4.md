@@ -32,7 +32,7 @@ Python is `backend\.venv\Scripts\python.exe` (plain `python` is not on PATH).
 - Move the logic into `services.py` with no behaviour change. All tests still pass.
 - Reschedule already exists and is atomic. Keep it.
 - Patient cancel or reschedule inside 2 hours: save an `ApprovalRequest` (appointment, action, target slot, status) and return `{"result": "to_staff"}`. The appointment stays `booked`.
-  - A second request for the same appointment returns the existing one.
+  - One waiting request per appointment; asking again replaces what it asks for.
   - Reschedule: check the target slot when the request is made, and again on approve.
   - Approve runs the action as Staff. If it is now refused, show why and leave the request pending.
 - `GET /staff/approvals`, `POST /staff/approvals/{id}/approve` and `/reject`.

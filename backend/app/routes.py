@@ -1,48 +1,23 @@
 ﻿"""Endpoints. No clinic rules here: they call rules.py and map Refusals to HTTP."""
 import logging
-from datetime import date as Date
 
 from fastapi import APIRouter, Depends, Query
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from sqlmodel import Session, select
 
-from . import auth, clock, llm, rag, red_flags, rules, slots
+from . import auth, clock, llm, rag, red_flags, rules, services, slots
 from .auth import fail, require_roles
 from .db import get_engine, get_session
 from .models import Appointment, Doctor, DoctorSpeciality, Patient, UrgentCase
-from .schemas import AppointmentOut, BookIn, ChatIn, CompleteIn, LoginIn, RescheduleIn
+from .schemas import BookIn, ChatIn, CompleteIn, LoginIn, RescheduleIn
+from .services import CHECK_FAILED_MESSAGE, EMERGENCY_MESSAGE, appointment_out as _out
 
 router = APIRouter()
 Any = Depends(auth.current_user)
 log = logging.getLogger("netracare.routes")
 
-EMERGENCY_MESSAGE = ("What you describe needs urgent attention. Please come to the clinic now or go to the "
-                     "nearest emergency department. Our staff have been notified.")
-CHECK_FAILED_MESSAGE = ("We couldn't check your reason just now. Please try again, or call the clinic if "
-                        "it's urgent.")
-
-
 def _raise(r: rules.Refusal):
     raise auth.RefusalError(r)
-
-
-def _out(db: Session, a: Appointment, role: str) -> dict:
-    """The one place that decides which fields each role may see."""
-    p, d = db.get(Patient, a.patient_id), db.get(Doctor, a.doctor_id)
-    out = AppointmentOut(**a.model_dump(), patient_name=p.name if p else "",
-                         doctor_name=d.name if d else "").model_dump()
-    if role != "doctor":
-        del out["doctor_note"]
-    if role not in ("staff", "doctor"):
-        del out["urgent"]
-    return out
-
-
-def _get_appt(db: Session, appt_id: str) -> Appointment:
-    a = db.get(Appointment, appt_id)
-    if not a:
-        raise fail("NOT_FOUND", "Appointment not found.", 404)
-    return a
 
 
 def _visible(user: dict, a: Appointment) -> bool:
@@ -51,29 +26,6 @@ def _visible(user: dict, a: Appointment) -> bool:
     if user["role"] == "doctor":
         return a.doctor_id == user["doctor_id"]
     return True
-
-
-def _next_id(db: Session) -> str:
-    nums = [int(i[1:]) for i in db.exec(select(Appointment.appointment_id)).all()
-            if i.startswith("A") and i[1:].isdigit()]
-    return f"A{max(nums + [0]) + 1:03d}"
-
-
-def _insert(db: Session, patient_id: str, b, reason: str | None, urgent: bool,
-            ignore_id=None) -> Appointment:
-    """check-then-insert. Caller's session is already inside BEGIN IMMEDIATE
-    (see db.py), so no other booking can slip in between."""
-    r = rules.check_booking(db, patient_id, b.doctor_id, b.speciality, b.visit_type,
-                            b.date, b.start_time, ignore_id)
-    if r:
-        _raise(r)
-    a = Appointment(appointment_id=_next_id(db), patient_id=patient_id, doctor_id=b.doctor_id,
-                    speciality=b.speciality, visit_type=b.visit_type, date=b.date,
-                    start_time=b.start_time, end_time=rules.end_time_for(b.visit_type, b.start_time),
-                    reason=reason, urgent=urgent)
-    db.add(a)
-    db.flush()
-    return a
 
 
 @router.get("/", include_in_schema=False)
@@ -119,49 +71,7 @@ def get_slots(doctor_id: str, date: str = Query(pattern=r"^\d{4}-\d{2}-\d{2}$"),
 @router.post("/appointments", status_code=201)
 def book(b: BookIn, user: dict = Depends(require_roles("patient", "staff")),
          db: Session = Depends(get_session)):
-    try:
-        Date.fromisoformat(b.date)
-    except ValueError:
-        raise fail("INVALID_DATE", "That date does not exist.", 422)
-    # Safety check first, BEFORE any database query: every transaction takes SQLite's
-    # write lock (db.py), so a slow LLM call inside one would block everyone.
-    try:
-        flag = red_flags.check_red_flags(b.reason)
-    except Exception as e:  # never book silently
-        log.warning("red-flag check failed (%s)", type(e).__name__)
-        raise fail("RED_FLAG_CHECK_FAILED", CHECK_FAILED_MESSAGE, 503)
-    try:
-        out = _book(db, b, user, flag)
-    except auth.RefusalError as e:
-        if flag.red_flag:
-            e.emergency = EMERGENCY_MESSAGE
-        raise
-    if flag.red_flag:
-        out = {"emergency": EMERGENCY_MESSAGE, **out}
-    return out
-
-
-def _book(db: Session, b: BookIn, user: dict, flag) -> dict:
-    if user["role"] == "patient":
-        pid = user["patient_id"]  # forced to self whatever the body says
-    elif b.walk_in_name and b.walk_in_mobile:
-        pid = auth.find_or_create_patient(db, b.walk_in_mobile, b.walk_in_name).patient_id
-    elif b.patient_id and db.get(Patient, b.patient_id):
-        pid = b.patient_id
-    else:
-        raise fail("PATIENT_REQUIRED", "Staff must choose an existing patient or give a walk-in name and mobile.", 422)
-    case = None
-    if flag.red_flag:
-        case = UrgentCase(patient_id=pid, reason=b.reason, category=flag.category, why=flag.why)
-        db.add(case)
-        db.commit()  # committed now so a refusal below cannot roll it back
-    a = _insert(db, pid, b, b.reason, flag.red_flag)
-    if case:
-        case.appointment_id = a.appointment_id
-        db.add(case)
-    out = _out(db, a, user["role"])
-    db.commit()
-    return out
+    return services.book(db, user, b)
 
 
 @router.get("/appointments")
@@ -187,30 +97,27 @@ def list_appointments(date: str | None = None, doctor_id: str | None = None, pat
 
 @router.get("/appointments/{appt_id}")
 def get_appointment(appt_id: str, user: dict = Any, db: Session = Depends(get_session)):
-    a = _get_appt(db, appt_id)
+    a = services.get_appointment(db, appt_id)
     if not _visible(user, a):
         raise fail("NOT_YOUR_APPOINTMENT", "This appointment does not belong to you.", 403)
     return _out(db, a, user["role"])
 
 
+def _or_to_staff(out: dict):
+    """A late patient request is accepted (202) but not carried out until Staff approve it."""
+    return JSONResponse(status_code=202, content=out) if out.get("result") == "to_staff" else out
+
+
 @router.post("/appointments/{appt_id}/cancel")
 def cancel(appt_id: str, user: dict = Depends(require_roles("patient", "staff")),
            db: Session = Depends(get_session)):
-    a = _get_appt(db, appt_id)
-    r = rules.check_cancel(db, user, a)
-    if r:
-        _raise(r)
-    a.status, a.cancelled_by = "cancelled", user["role"]
-    db.add(a)
-    out = _out(db, a, user["role"])
-    db.commit()
-    return out
+    return _or_to_staff(services.cancel(db, user, appt_id))
 
 
 @router.post("/appointments/{appt_id}/complete")
 def complete(appt_id: str, b: CompleteIn | None = None, user: dict = Depends(require_roles("doctor")),
              db: Session = Depends(get_session)):
-    a = _get_appt(db, appt_id)
+    a = services.get_appointment(db, appt_id)
     r = rules.check_complete(user, a)
     if r:
         _raise(r)
@@ -219,6 +126,7 @@ def complete(appt_id: str, b: CompleteIn | None = None, user: dict = Depends(req
         raise fail("NOTE_REQUIRED", "A note is required to mark a visit completed.", 422)
     a.status, a.doctor_note = "completed", note
     db.add(a)
+    services.close_requests(db, a.appointment_id)
     out = _out(db, a, user["role"])
     db.commit()
     return out
@@ -227,23 +135,24 @@ def complete(appt_id: str, b: CompleteIn | None = None, user: dict = Depends(req
 @router.post("/appointments/{appt_id}/reschedule")
 def reschedule(appt_id: str, b: RescheduleIn, user: dict = Depends(require_roles("patient", "staff")),
                db: Session = Depends(get_session)):
-    """cancel + new booking in ONE transaction. If either is refused nothing
-    changes (rollback), so the original appointment is kept."""
-    old = _get_appt(db, appt_id)
-    r = rules.check_cancel(db, user, old)  # same 2-hour rule as cancelling
-    if r:
-        _raise(r)
-    # Keeps the original reason and urgent tag: no new LLM call.
-    new = _insert(db, old.patient_id, b, old.reason, old.urgent, ignore_id=old.appointment_id)
-    for case in db.exec(select(UrgentCase).where(UrgentCase.appointment_id == old.appointment_id)).all():
-        case.appointment_id = new.appointment_id
-        db.add(case)
-    old.status, old.cancelled_by = "cancelled", user["role"]
-    db.add(old)
-    out = _out(db, new, user["role"])
-    db.commit()
-    return out
+    return _or_to_staff(services.reschedule(db, user, appt_id, b))
 
+
+@router.get("/staff/approvals")
+def approvals(_: dict = Depends(require_roles("staff")), db: Session = Depends(get_session)):
+    return services.pending_requests(db)
+
+
+@router.post("/staff/approvals/{request_id}/approve")
+def approve_request(request_id: int, _: dict = Depends(require_roles("staff")),
+                    db: Session = Depends(get_session)):
+    return services.decide_request(db, request_id, True)
+
+
+@router.post("/staff/approvals/{request_id}/reject")
+def reject_request(request_id: int, _: dict = Depends(require_roles("staff")),
+                   db: Session = Depends(get_session)):
+    return services.decide_request(db, request_id, False)
 
 
 def _case_out(db: Session, c: UrgentCase) -> dict:

@@ -102,7 +102,7 @@ def test_r5_12_50_followup_allowed(client):
 
 def test_r5_cancel_rules_and_staff_walkin(client):
     r = client.post("/appointments/A103/cancel", headers=login_patient(client, "P03"))
-    assert r.status_code == 409 and r.json()["code"] == "INSIDE_2_HOURS" and "Please contact Staff" in r.json()["message"]
+    assert r.status_code == 202 and r.json()["result"] == "to_staff" and r.json()["code"] == "INSIDE_2_HOURS"
     staff = login_staff(client)
     assert client.post("/appointments/A103/cancel", headers=staff).status_code == 200
     assert client.post("/appointments/A103/cancel", headers=staff).json()["code"] == "NOT_ACTIVE"

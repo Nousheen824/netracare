@@ -8,6 +8,8 @@ export interface Appt {
   appointment_id: string; patient_id: string; patient_name: string; doctor_id: string; doctor_name: string;
   speciality: string; visit_type: string; date: string; start_time: string; end_time: string; status: string;
   reason?: string | null; doctor_note?: string | null; urgent?: boolean;
+  request?: { action: "cancel" | "reschedule"; status: "pending" | "approved" | "rejected";
+    date?: string | null; start_time?: string | null };
 }
 export interface Slot { start: string; end: string }
 export class ApiError extends Error {

@@ -1,5 +1,6 @@
 ﻿import { useCallback, useEffect, useState } from "react";
 import { api, Appt, Doctor } from "../api";
+import Approvals from "./Approvals";
 import BookingForm from "./BookingForm";
 import SearchDebug from "./SearchDebug";
 import UrgentCases from "./UrgentCases";
@@ -35,13 +36,14 @@ export default function StaffView({ onAuthLost }: { onAuthLost: () => void }) {
 
   async function cancel(a: Appt) {
     setErr(null);
-    try { await api(`/appointments/${a.appointment_id}/cancel`, { method: "POST" }); load(); }
+    try { await api(`/appointments/${a.appointment_id}/cancel`, { method: "POST" }); load(); setVersion(v => v + 1); }
     catch (e) { handleErr(e, onAuthLost, setErr); }
   }
 
   return (
     <>
       <UrgentCases version={version} onAuthLost={onAuthLost} />
+      <Approvals version={version} onDecided={load} onAuthLost={onAuthLost} />
       <SearchDebug onAuthLost={onAuthLost} />
       <section className="card">
         <h2>Book for a patient</h2>
