@@ -178,3 +178,19 @@ $env:CLINIC_NOW="2026-11-02 10:00"; $env:NETRA_SEED="1"; uvicorn app.main:app --
 `python -m pytest` uses a scripted model (no key or network). `python scripts/run_scenarios.py` plays the data
 pack 4 scenarios on the real model, each on its own temporary database. A booking turn makes several model
 calls, so a free-tier key can be rate limited: the chat then waits, or says it can't answer just now.
+
+### Staying inside Groq's free limits
+For `openai/gpt-oss-120b`: 10 requests a minute, 100 a day, 8,000 tokens a minute, 200,000 a day
+(https://console.groq.com/docs/rate-limits). Requests made by each action:
+
+| Action | Requests |
+|---|---|
+| Patient login / Fact of the Day | 1 for every 10 facts |
+| Booking on the website | 1 |
+| Clinic question in the chat | 3 (safety check, agent, answer from documents) |
+| Booking in the chat | about 3, and none for Confirm or No |
+| Doctor opening a patient | 1, then none until the record changes |
+
+That is roughly 25 to 30 chat bookings a day. About one or two chat turns a minute fit under the minute limits.
+`check_red_flag_samples.py` (35), `score_chat.py` (about 40) and `run_scenarios.py --all` (about 100) use a
+large part of a day's allowance.

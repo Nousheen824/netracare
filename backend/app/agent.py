@@ -6,7 +6,7 @@
               agent <------- tools --urgent booking reason--> emergency -> END
                  |-- tool calls --^        (action tools pause here for Confirm / No)
                  v
-                END
+                END      (tools -> report -> END when code can word the outcome itself)
 
 The model chooses tools and words the reply. Code does the rest: the red-flag check, which patient
 is acting, the confirmation card, the Sources line and what happens on failure. rules.py decides
@@ -15,7 +15,7 @@ import json
 import logging
 import re
 import threading
-from datetime import timedelta
+from datetime import date, timedelta
 
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
@@ -30,7 +30,7 @@ from . import clock, llm, rag, red_flags, rules
 from .db import get_engine
 from .models import Appointment, Doctor, Holiday, Patient, UrgentCase
 from .services import EMERGENCY_MESSAGE
-from .tools import ACTION_TOOLS, TOOLS
+from .tools import ACTION_TOOLS, TOOLS, list_doctors
 
 log = logging.getLogger("netracare.agent")
 
@@ -53,6 +53,9 @@ NOW: {now}
 CALENDAR (use it for every date; never work a date out yourself)
 {calendar}
 
+DOCTORS (already listed here, so do not call list_doctors)
+{doctors}
+
 THE PATIENT
 {patient}
 
@@ -63,7 +66,7 @@ PAST VISITS (newest first)
 {past}
 
 RULES
-- Clinic questions (policy, fees, timings, doctors, procedures, anything else about NetraCare): call search_clinic_docs with a standalone English question and pass its answer on faithfully. Never answer these from memory and never write sources. If it says "I don't know...", repeat that sentence word for word.
+- Use as few tool calls as you can. Clinic questions (policy, fees, timings, doctors, procedures, anything else about NetraCare): call search_clinic_docs once with a standalone English question and pass its answer on faithfully. Never answer these from memory and never write sources. If it says "I don't know...", repeat that sentence word for word.
 - Find free times with find_slots before offering or booking any. Never offer a time you have not seen in its result. If the patient asks for the earliest time, take the first one. To find the earliest day, search all the days at once with date_from and date_to, starting from the first day that fits; do not try one day at a time.
 - You need the reason for the visit before booking a new appointment. Ask for it if the patient has not given it; use their words. Moving or cancelling needs no reason.
 - As soon as you have what you need, call book_appointment, cancel_appointment or reschedule_appointment. The app then shows the patient a Confirm card, so never ask "shall I book it?" in text.
@@ -98,6 +101,9 @@ def _calendar(db: Session) -> str:
 def system_prompt(patient_id: str) -> str:
     """Built from the database for every model call. No doctor notes and no health profile."""
     now = clock.now()
+    # Read first, in its own session: a second session inside the one below would wait on its lock.
+    doctors = "\n".join(f"- {d['doctor_id']} {d['name']}: {', '.join(d['specialities'])}; "
+                         f"OPD {', '.join(d['opd'])}" for d in list_doctors.func())
     with Session(get_engine()) as db:
         p = db.get(Patient, patient_id)
         names = {d.doctor_id: d.name for d in db.exec(select(Doctor)).all()}
@@ -112,7 +118,7 @@ def system_prompt(patient_id: str) -> str:
                     if a.status == "booked" and a.date >= now.date().isoformat()]
         past = [f"- {line(a)}" for a in reversed(rows) if a.status == "completed"]
         age = f"age {now.year - p.year_of_birth}" if p.year_of_birth else "age not recorded"
-        return PROMPT.format(now=f"{now:%A %Y-%m-%d %H:%M}", calendar=_calendar(db),
+        return PROMPT.format(now=f"{now:%A %Y-%m-%d %H:%M}", calendar=_calendar(db), doctors=doctors,
                              patient=f"{p.name}, {age}", upcoming="\n".join(upcoming) or "none",
                              past="\n".join(past) or "none", routing=rag.ROUTING_RULE)
 
@@ -133,6 +139,15 @@ def _result(message: ToolMessage) -> dict:
     except ValueError:
         return {}
     return out if isinstance(out, dict) else {}
+
+
+def _shorten_old(messages: list) -> list:
+    """Long tool results from earlier turns are dropped: they cost tokens on every later call."""
+    last_human = max((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=0)
+    note = json.dumps({"note": "Earlier result removed. Call the tool again if you need it."})
+    return [ToolMessage(note, tool_call_id=m.tool_call_id, name=m.name)
+            if i < last_human and isinstance(m, ToolMessage) and len(_text(m)) > 300 else m
+            for i, m in enumerate(messages)]
 
 
 def recent(messages: list) -> list:
@@ -169,6 +184,7 @@ def red_flag_node(state: State, config: RunnableConfig) -> dict:
         log.warning("chat: red-flag check failed (%s)", type(e).__name__)
         return {"outcome": "check_failed", "messages": [RemoveMessage(id=message.id)]}
     if not flag.red_flag:
+        red_flags.remember_passed(config["configurable"]["patient_id"], _text(message))
         return {"outcome": ""}
     with Session(get_engine()) as db:
         db.add(UrgentCase(patient_id=config["configurable"]["patient_id"], reason=_text(message),
@@ -178,20 +194,35 @@ def red_flag_node(state: State, config: RunnableConfig) -> dict:
 
 
 def agent_node(state: State, config: RunnableConfig) -> dict:
-    history = recent(state["messages"])
+    history = _shorten_old(recent(state["messages"]))
     model = llm.get_model(0.0).bind_tools(TOOLS)
     system = SystemMessage(system_prompt(config["configurable"]["patient_id"]))
     reply = model.invoke([system, *history])
-    last = history[-1]
-    if isinstance(last, ToolMessage) and _result(last).get("result") == "declined":
-        # After No the model must ask, not carry on searching or try again.
-        return {"messages": [AIMessage(_text(reply) or DECLINED_REPLY, id=reply.id)]}
     calls = reply.tool_calls
     if len(calls) > 1 and any(c["name"] in _ACTION_NAMES for c in calls):
         # One change at a time, so one card at a time: look things up first, act in a later step.
         lookups = [c for c in calls if c["name"] not in _ACTION_NAMES]
         reply = AIMessage(_text(reply), tool_calls=lookups or calls[:1], id=reply.id)
     return {"messages": [reply]}
+
+
+def _this_step(messages: list) -> tuple[list, list]:
+    """The last reply's tool calls and their results."""
+    i = max(i for i, m in enumerate(messages) if isinstance(m, AIMessage))
+    return messages[i].tool_calls, messages[i + 1:]
+
+
+def report_node(state: State) -> dict:
+    """Code words the outcomes that need no judgement, which saves a model request each time."""
+    _, done = _this_step(state["messages"])
+    actions = [_result(m) for m in done if m.name in _ACTION_NAMES]
+    if not actions:  # only a clinic question: the documents' answer is the reply
+        text = "\n\n".join(dict.fromkeys(_result(m)["answer"] for m in done))
+    elif actions[0]["result"] == "declined":
+        text = DECLINED_REPLY
+    else:
+        text = _done_line(actions[0])
+    return {"messages": [AIMessage(text)]}
 
 
 def emergency_node(state: State) -> dict:
@@ -203,7 +234,17 @@ def _after_red_flag(state: State) -> str:
 
 
 def _after_tools(state: State) -> str:
-    return "emergency" if _result(state["messages"][-1]).get("result") == "emergency" else "agent"
+    calls, done = _this_step(state["messages"])
+    results = [_result(m) for m in done]
+    if any(r.get("result") == "emergency" for r in results):
+        return "emergency"
+    if any(m.name in _ACTION_NAMES and r.get("result") in ("booked", "rescheduled", "cancelled", "to_staff",
+                                                          "declined") for m, r in zip(done, results)):
+        return "report"
+    if calls and all(c["name"] == "search_clinic_docs" and c["args"].get("only_question") for c in calls) \
+            and all("answer" in r for r in results):
+        return "report"
+    return "agent"  # more to think about: slots to offer, a refusal to explain, a second request
 
 
 def build_graph():
@@ -212,10 +253,12 @@ def build_graph():
     g.add_node("agent", agent_node)
     g.add_node("tools", ToolNode(TOOLS))
     g.add_node("emergency", emergency_node)
+    g.add_node("report", report_node)
     g.add_edge(START, "red_flag")
     g.add_conditional_edges("red_flag", _after_red_flag, ["agent", END])
     g.add_conditional_edges("agent", tools_condition)
-    g.add_conditional_edges("tools", _after_tools, ["agent", "emergency"])
+    g.add_conditional_edges("tools", _after_tools, ["agent", "emergency", "report"])
+    g.add_edge("report", END)
     g.add_edge("emergency", END)
     # The conversation is kept in memory only: it is gone when the server restarts.
     return g.compile(checkpointer=InMemorySaver())
@@ -241,12 +284,22 @@ def _response(reply: str, kind: str = "answer", sources=(), **extra) -> dict:
 
 
 def _done_line(result: dict) -> str:
-    """What actually happened, in code's words, for when the model cannot say it."""
-    verbs = {"booked": "booked", "rescheduled": "moved", "cancelled": "cancelled"}
-    if result.get("result") in verbs:
-        return (f"Your appointment with {result['doctor_name']} on {result['weekday']} {result['date']} at "
-                f"{result['start_time']} was {verbs[result['result']]}.")
-    return result.get("message", "") if result.get("result") in ("to_staff", "refused") else ""
+    """What actually happened, in code's words."""
+    state = result.get("result")
+    if state in ("to_staff", "refused"):
+        return result.get("message", "")
+    if state not in ("booked", "rescheduled", "cancelled"):
+        return ""
+    visit = "follow-up" if result["visit_type"] == "follow_up" else "new consultation"
+    day = date.fromisoformat(result["date"])
+    hour, minute = divmod(rules.to_min(result["start_time"]), 60)
+    when = (f"{result['weekday']} {day.day} {day:%B}, {(hour - 1) % 12 + 1}:{minute:02d} "
+            f"{'AM' if hour < 12 else 'PM'}")
+    what = f"{result['speciality']} {visit} with {result['doctor_name']}"
+    if state == "cancelled":
+        return f"Your {what} on {when} is cancelled."
+    moved = "is now on" if state == "rescheduled" else "is booked for"
+    return f"Your {what} {moved} {when} ({rules.duration(result['visit_type'])} minutes)."
 
 
 def _failure(message: str, config: dict, seen: set) -> dict:

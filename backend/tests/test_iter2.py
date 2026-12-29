@@ -190,23 +190,18 @@ def test_summary_word_limit_retries_once(fake_llm):
     assert llm.summarise("x", True) == llm.SUMMARY_UNAVAILABLE
 
 
-def test_fact_retries_when_identical(fake_llm):
-    replies = ["Same fact.", "New fact."]
-    fake_llm(lambda p: replies.pop(0))
-    assert llm.fact_of_the_day("Same fact.") == "New fact."
+def test_fact_batch_skips_the_one_on_screen(fake_llm):
+    fake_llm(lambda p: "1. Same fact.\n2. New fact.")
+    assert llm.next_fact("Same fact.") == "New fact."
+    llm._POOL.clear()
     fake_llm(boom)
-    assert llm.fact_of_the_day("") in llm.FALLBACK_FACTS
+    assert llm.next_fact("") in llm.FALLBACK_FACTS
 
 
-def test_fact_pool_serves_instantly_and_never_repeats(fake_llm):
-    n = iter(range(1000))
-    fake_llm(lambda p: f"Fact number {next(n)}.")
-    llm._POOL.clear()
-    llm._refill()  # what the background thread runs
-    assert len(llm._POOL) == llm.POOL_TARGET
-    fake_llm(boom)  # from here any LLM call would fail: a pooled fact needs none
-    shown = llm.next_fact("")
-    nxt = llm.next_fact(shown)
-    assert shown.startswith("Fact number") and nxt.startswith("Fact number") and nxt != shown
-    llm._POOL.clear()
-    assert llm.next_fact("") in llm.FALLBACK_FACTS  # empty pool + LLM down: still works
+def test_one_request_serves_many_facts(fake_llm):
+    calls = []
+    fake_llm(lambda p: calls.append(1) or "\n".join(f"Fact number {n}." for n in range(10)))
+    shown = [llm.next_fact("")]
+    for _ in range(9):
+        shown.append(llm.next_fact(shown[-1]))
+    assert len(set(shown)) == 10 and len(calls) == 1

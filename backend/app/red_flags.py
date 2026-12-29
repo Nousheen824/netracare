@@ -1,4 +1,5 @@
 """The red-flag safety check, on its own so later iterations can reuse it."""
+import re
 from typing import Literal
 
 from langchain_core.output_parsers import PydanticOutputParser
@@ -51,7 +52,39 @@ Set category to "none" when red_flag is false. When red_flag is true choose the 
 ]).partial(format_instructions=_parser.get_format_instructions())
 
 
+_CACHE: dict[str, RedFlagResult] = {}   # normalised text -> verdict; identical text is not sent twice
+_PASSED: dict[str, list[str]] = {}       # patient -> chat messages that passed the check
+_KEEP = 200
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.lower().split())
+
+
 def check_red_flags(text: str) -> RedFlagResult:
-    """Raises on a missing key, timeout, API error or unreadable reply: the caller must not book then."""
-    chain = PROMPT | llm.get_model(0.0) | _parser
-    return chain.invoke({"reason": llm.as_data(text)})
+    """Raises on a missing key, timeout, API error or unreadable reply: the caller must not book then.
+    A failure is never cached."""
+    key = _norm(text)
+    if key not in _CACHE:
+        chain = PROMPT | llm.get_model(0.0) | _parser
+        result = chain.invoke({"reason": llm.as_data(text)})
+        if len(_CACHE) >= _KEEP:
+            _CACHE.pop(next(iter(_CACHE)))
+        _CACHE[key] = result
+    return _CACHE[key]
+
+
+def remember_passed(patient_id: str, message: str) -> None:
+    _PASSED[patient_id] = [*_PASSED.get(patient_id, []), _norm(message)][-20:]
+
+
+def part_of_passed_message(patient_id: str, text: str) -> bool:
+    """True if these are the patient's own words, copied from a chat message that already passed.
+    Only for the chat agent's booking reason; the booking page always checks its reason."""
+    words = re.compile(rf"(?<!\w){re.escape(_norm(text))}(?!\w)")
+    return any(words.search(m) for m in _PASSED.get(patient_id, []))
+
+
+def forget() -> None:
+    _CACHE.clear()
+    _PASSED.clear()

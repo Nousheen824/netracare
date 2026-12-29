@@ -10,7 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from . import llm, loader, rag
+from . import loader, rag
 from .auth import RefusalError
 from .db import get_engine
 from .routes import router
@@ -33,7 +33,6 @@ async def lifespan(_: FastAPI):
     loader.load_pack2(engine)
     if os.environ.get("NETRA_SEED") == "1":  # same as `python -m app.loader --with-seed`
         loader.load_seed_appointments(engine)
-    llm.ensure_pool()  # start making facts now, so the first login is instant
     threading.Thread(target=_warm_index, daemon=True, name='rag-warmup').start()
     yield
 

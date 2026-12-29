@@ -89,11 +89,14 @@ def book(db: Session, user: dict, b: BookIn, block_red_flag: bool = False) -> di
         raise fail("INVALID_DATE", "That date does not exist.", 422)
     # Safety check first, BEFORE any database query: every transaction takes SQLite's
     # write lock (db.py), so a slow LLM call inside one would block everyone.
-    try:
-        flag = red_flags.check_red_flags(b.reason)
-    except Exception as e:  # never book silently
-        log.warning("red-flag check failed (%s)", type(e).__name__)
-        raise fail("RED_FLAG_CHECK_FAILED", CHECK_FAILED_MESSAGE, 503)
+    if block_red_flag and red_flags.part_of_passed_message(user["patient_id"], b.reason):
+        flag = red_flags.RedFlagResult(red_flag=False, category="none", why="already checked")
+    else:
+        try:
+            flag = red_flags.check_red_flags(b.reason)
+        except Exception as e:  # never book silently
+            log.warning("red-flag check failed (%s)", type(e).__name__)
+            raise fail("RED_FLAG_CHECK_FAILED", CHECK_FAILED_MESSAGE, 503)
     if flag.red_flag and block_red_flag:
         db.add(UrgentCase(patient_id=user["patient_id"], reason=b.reason, category=flag.category,
                           why=flag.why, source="chat"))

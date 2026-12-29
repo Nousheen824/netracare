@@ -16,6 +16,7 @@ from .services import CHECK_FAILED_MESSAGE, EMERGENCY_MESSAGE, appointment_out a
 router = APIRouter()
 Any = Depends(auth.current_user)
 log = logging.getLogger("netracare.routes")
+_SUMMARIES: dict[str, str] = {}
 
 def _raise(r: rules.Refusal):
     raise auth.RefusalError(r)
@@ -238,4 +239,8 @@ def patient_summary(patient_id: str, user: dict = Depends(require_roles("doctor"
     lines += [f"- {v['date']}, {v['doctor_name']} ({v['speciality']}): {v['note'] or 'no note recorded'}"
               for v in visits]
     db.rollback()  # release SQLite's write lock before the slow LLM call
-    return {"summary": llm.summarise("\n".join(lines), bool(visits)), "visits": visits}
+    record = "\n".join(lines)
+    summary = _SUMMARIES.get(record) or llm.summarise(record, bool(visits))
+    if summary != llm.SUMMARY_UNAVAILABLE:
+        _SUMMARIES[record] = summary  # same record, same summary: reopening a patient costs no request
+    return {"summary": summary, "visits": visits}

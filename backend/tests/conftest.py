@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableLambda
 
-from app import config, db, llm, loader
+from app import config, db, llm, loader, red_flags, routes
 
 NOW = "2026-11-02 10:00"  # a Monday
 
@@ -37,6 +37,9 @@ def fake_llm(monkeypatch):
     """Returns a setter so a test can swap in a different fake reply function."""
     monkeypatch.setenv("GEMINI_API_KEY", " ")  # never the real key in tests
     monkeypatch.setenv("GROQ_API_KEY", " ")
+    red_flags.forget()  # caches must not carry one test's verdicts into the next
+    llm._POOL.clear()
+    routes._SUMMARIES.clear()
 
     def use(reply):
         monkeypatch.setattr(llm, "get_model", lambda _t: FakeModel(lambda p: _as_message(reply(p))))

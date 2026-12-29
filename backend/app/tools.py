@@ -69,9 +69,10 @@ def _speciality(db: Session, name: str) -> str:
 
 
 @tool
-def search_clinic_docs(question: str) -> dict:
+def search_clinic_docs(question: str, only_question: bool = False) -> dict:
     """Answer a question about clinic policy, fees, timings, doctors or procedures from the clinic documents.
-    The question must be in English and make sense on its own."""
+    The question must be in English and make sense on its own. Set only_question to true when the patient's
+    message asks nothing else (no booking, cancelling, moving or second question)."""
     r = rag.answer_question(question)
     return {"answered": r.kind == "answer", "answer": r.reply, "sources": r.sources}
 

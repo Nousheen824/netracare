@@ -57,7 +57,8 @@ def test_nothing_is_booked_until_confirm(talk, chat):
     assert r["pending_action"].startswith("Book Dr.") and "Fri 6 Nov, 9:00 AM (20 min)?" in r["pending_action"]
     assert booked() == []
     r = talk(confirm=True)
-    assert r["reply"] == "Booked." and "pending_action" not in r
+    assert r["reply"] == (f"Your Retina new consultation with {r['reply'].split(' with ')[1]}")
+    assert "is booked for Friday 6 November, 9:00 AM (20 minutes)." in r["reply"] and "pending_action" not in r
     assert booked() == [("D3", "2026-11-06", "09:00")]
     assert talk(confirm=True)["reply"] == agent.NOTHING_PENDING  # a second click does nothing
     assert len(booked()) == 1
@@ -75,7 +76,7 @@ def test_no_changes_nothing_and_the_model_cannot_carry_on(talk, chat):
     talk("book it")
     r = talk(confirm=False)
     assert r["reply"] == agent.DECLINED_REPLY and "pending_action" not in r
-    assert booked() == [] and results(chat)[-1]["result"] == "declined"
+    assert booked() == [] and chat.calls.count("agent") == 1  # No costs no model request
 
 
 def test_typing_while_a_card_waits_counts_as_no(talk, chat):
@@ -148,7 +149,7 @@ def test_fee_answer_and_card_together_with_sources(talk, chat):
     r = talk("How much, and book me Friday 9am. Reason: check")
     assert r["reply"] == "A new consultation is 800." and r["sources"] and r["pending_action"]
     r = talk(confirm=True)
-    assert r["reply"] == "Booked." and r["sources"] == []
+    assert "is booked for" in r["reply"] and r["sources"] == []
 
 
 def test_i_dont_know_is_passed_on_word_for_word(talk, chat):
@@ -172,13 +173,38 @@ def test_step_limit(talk, chat):
     assert talk("hi")["reply"] == "Hello again."  # the chat still works afterwards
 
 
-def test_model_failing_after_a_booking_still_reports_it(talk, chat):
+def test_requests_per_action(talk, chat):
+    """Groq's free plan allows 100 requests a day, so each one is counted here."""
+    chat.script = [call("find_slots", visit_type="new", speciality="Retina", date_from="2026-11-06"),
+                   call("book_appointment", **BOOK)]
+    talk("Book a retina visit Friday 9am. Reason: retina check")
+    assert chat.calls == ["redflag", "agent", "agent"]
+    talk(confirm=True)  # the reason is the patient's own words, already checked; code words the result
+    assert chat.calls == ["redflag", "agent", "agent"] and len(booked()) == 1
+
+
+def test_a_reworded_reason_is_checked_again(talk, chat):
+    chat.script = [call("book_appointment", **{**BOOK, "reason": "Something the patient never typed"})]
+    talk("book it")
+    talk(confirm=True)
+    assert chat.calls.count("redflag") == 2
+
+
+def test_a_lone_clinic_question_costs_one_agent_request(talk, chat):
+    chat.answer = lambda ids, q: {"answer": "Open 9 to 6.", "source_ids": ids[:1], "answered": True}
+    chat.script = [call("search_clinic_docs", question="timings?", only_question=True)]
+    r = talk("When do you open?")
+    assert r["reply"] == "Open 9 to 6." and r["sources"]
+    assert chat.calls == ["redflag", "agent", "answer"]
+
+
+def test_model_failing_while_explaining_a_refusal_still_reports_it(talk, chat):
     def broken(_):
         raise TimeoutError("slow")
-    chat.script = [call("book_appointment", **BOOK), broken]
-    talk("book it")
+    chat.script = [call("book_appointment", **{**BOOK, "date": "2026-11-07"}), broken]
+    talk("book Saturday")
     r = talk(confirm=True)
-    assert "was booked" in r["reply"] and rag.ERROR_MESSAGE in r["reply"] and len(booked()) == 1
+    assert "is not at the clinic" in r["reply"] and rag.ERROR_MESSAGE in r["reply"] and booked() == []
 
 
 def test_memory_keeps_the_conversation_and_a_new_thread_is_empty(talk, client, chat):

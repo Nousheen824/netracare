@@ -18,9 +18,10 @@ warnings.filterwarnings("ignore")
 os.environ["CLINIC_NOW"] = "2026-11-02 10:00"
 
 from fastapi.testclient import TestClient  # noqa: E402
+from langchain_core.callbacks import BaseCallbackHandler  # noqa: E402
 from sqlmodel import Session, select  # noqa: E402
 
-from app import agent, config, db, loader  # noqa: E402  (loads .env)
+from app import agent, config, db, llm, loader  # noqa: E402  (loads .env)
 from app.main import app  # noqa: E402
 from app.models import Appointment, ApprovalRequest, UrgentCase  # noqa: E402
 
@@ -74,13 +75,36 @@ def play(client, row, patients):
     return replies, used
 
 
+def count_requests() -> list:
+    """Count the model requests this run makes (retries not included)."""
+    calls = []
+
+    class Counter(BaseCallbackHandler):
+        def on_chat_model_start(self, *args, **kwargs):
+            calls.append(1)
+
+    real, counter = llm.get_model, Counter()
+
+    def counted(temperature):
+        model = real(temperature)
+        model.callbacks = [counter]
+        return model
+
+    llm.get_model = counted
+    return calls
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv", type=Path, default=DEFAULT_CSV)
     ap.add_argument("--only", default="", help="comma-separated scenario IDs")
+    ap.add_argument("--all", action="store_true", help="run all 24: about a whole day's free Groq requests")
     ap.add_argument("--delay", type=float, default=20, help="seconds between scenarios (rate limits)")
     a = ap.parse_args()
     wanted = set(filter(None, a.only.split(",")))
+    if not wanted and not a.all:
+        ap.error("name the scenarios with --only (about 4 requests each), or pass --all")
+    calls = count_requests()
     rows = [r for r in csv.DictReader(open(a.csv, encoding="utf-8-sig")) if not wanted or r["scenario_id"] in wanted]
     patients = {r["patient_id"]: r for r in csv.DictReader(open(config.DATA_DIR / "patients.csv", encoding="utf-8"))}
     summary = []
@@ -109,7 +133,7 @@ def main() -> None:
             engine.dispose()
             time.sleep(a.delay)
     print("\n=== SUMMARY ===\n" + "\n".join(summary))
-    print(f"\n{sum(' PASS ' in s for s in summary)}/{len(summary)} passed")
+    print(f"\n{sum(' PASS ' in s for s in summary)}/{len(summary)} passed, {len(calls)} model requests")
 
 
 if __name__ == "__main__":
